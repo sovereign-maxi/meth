@@ -22,30 +22,49 @@ defmodule Meth.ERC20.USDT do
   @doc """
   Convert a raw USDt amount (6 decimals) to a human-readable string.
 
+  Preserves full 6-decimal precision.
+
   ## Examples
 
       iex> Meth.ERC20.USDT.format(1_500_000)
-      "1.50"
+      "1.500000"
+
+      iex> Meth.ERC20.USDT.format(1_234_567)
+      "1.234567"
   """
   @spec format(non_neg_integer()) :: String.t()
-  def format(raw_amount) do
+  def format(raw_amount) when is_integer(raw_amount) and raw_amount >= 0 do
     dollars = div(raw_amount, 1_000_000)
-    cents = div(rem(raw_amount, 1_000_000), 10_000)
-    "#{dollars}.#{String.pad_leading(Integer.to_string(cents), 2, "0")}"
+    micros = rem(raw_amount, 1_000_000)
+    "#{dollars}.#{String.pad_leading(Integer.to_string(micros), 6, "0")}"
   end
 
   @doc """
   Convert a human-readable dollar amount to raw USDt units.
 
+  Uses integer arithmetic to avoid floating-point precision loss.
+
   ## Examples
 
       iex> Meth.ERC20.USDT.to_raw("1.50")
       1_500_000
+
+      iex> Meth.ERC20.USDT.to_raw("0.29")
+      290_000
   """
   @spec to_raw(String.t()) :: non_neg_integer()
-  def to_raw(dollar_string) do
-    {float, _rest} = Float.parse(dollar_string)
-    round(float * 1_000_000)
+  def to_raw(dollar_string) when is_binary(dollar_string) do
+    case String.split(dollar_string, ".") do
+      [whole] ->
+        String.to_integer(whole) * 1_000_000
+
+      [whole, frac] ->
+        # Pad or truncate fractional part to 6 digits
+        padded = String.pad_trailing(String.slice(frac, 0, 6), 6, "0")
+        whole_part = String.to_integer(whole) * 1_000_000
+        frac_part = String.to_integer(padded)
+        whole_part + frac_part
+    end
   end
 
   @doc "Query USDt balance for an address."
@@ -63,15 +82,23 @@ defmodule Meth.ERC20.USDT do
   @spec frozen?(String.t(), String.t()) :: {:ok, boolean()} | {:error, term()}
   def frozen?(rpc_url, address) do
     # isBlackListed(address) selector = 0xe47d6060 (Tether-specific)
-    padded =
-      address |> String.replace("0x", "") |> String.downcase() |> String.pad_leading(64, "0")
+    # Strip 0x prefix safely — only strip leading "0x", not all occurrences.
+    bare =
+      case address do
+        "0x" <> rest -> rest
+        other -> other
+      end
 
+    padded = bare |> String.downcase() |> String.pad_leading(64, "0")
     calldata = "0xe47d6060" <> padded
 
     case Meth.Client.eth_call(rpc_url, %{"to" => contract_address(), "data" => calldata}) do
-      {:ok, "0x" <> hex} ->
+      {:ok, "0x" <> hex} when byte_size(hex) > 0 ->
         # Non-zero = frozen
         {:ok, String.to_integer(hex, 16) != 0}
+
+      {:ok, _other} ->
+        {:error, :unexpected_response}
 
       {:error, reason} ->
         {:error, reason}

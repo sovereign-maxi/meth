@@ -29,9 +29,10 @@ defmodule Meth.ERC20 do
   Encode a `transfer(address,uint256)` call.
 
   Returns the hex-encoded calldata for a transaction.
+  The amount must be a non-negative integer.
   """
   @spec encode_transfer(String.t(), non_neg_integer()) :: String.t()
-  def encode_transfer(to_address, amount) do
+  def encode_transfer(to_address, amount) when is_integer(amount) and amount >= 0 do
     # transfer(address,uint256) selector = 0xa9059cbb
     padded_to = pad_address(to_address)
     padded_amount = pad_uint256(amount)
@@ -42,6 +43,7 @@ defmodule Meth.ERC20 do
   Parse ERC-20 Transfer events from log entries.
 
   Returns a list of `%{from: address, to: address, amount: integer}` maps.
+  Malformed logs are skipped.
   """
   @spec parse_transfer_logs([map()]) :: [map()]
   def parse_transfer_logs(logs) do
@@ -73,9 +75,13 @@ defmodule Meth.ERC20 do
 
   @doc """
   Build a filter for Transfer events to specific addresses.
+
+  Returns `{:error, :invalid_block_range}` if `from_block > to_block`.
   """
-  @spec transfer_filter(String.t(), [String.t()], non_neg_integer(), non_neg_integer()) :: map()
-  def transfer_filter(contract, to_addresses, from_block, to_block) do
+  @spec transfer_filter(String.t(), [String.t()], non_neg_integer(), non_neg_integer()) ::
+          map() | {:error, :invalid_block_range}
+  def transfer_filter(contract, to_addresses, from_block, to_block)
+      when from_block <= to_block do
     to_topics = Enum.map(to_addresses, fn addr -> "0x" <> pad_address(addr) end)
 
     %{
@@ -86,6 +92,10 @@ defmodule Meth.ERC20 do
     }
   end
 
+  def transfer_filter(_contract, _to_addresses, _from_block, _to_block) do
+    {:error, :invalid_block_range}
+  end
+
   # --- Private ---
 
   defp transfer_log?(%{"topics" => [topic | _rest]}) do
@@ -94,29 +104,46 @@ defmodule Meth.ERC20 do
 
   defp transfer_log?(_other), do: false
 
-  defp parse_transfer_log(%{"topics" => [_topic, from_raw, to_raw], "data" => data} = log) do
-    %{
-      from: decode_address(from_raw),
-      to: decode_address(to_raw),
-      amount: decode_uint256(data),
-      tx_hash: log["transactionHash"],
-      block_number: hex_to_integer(log["blockNumber"]),
-      log_index: hex_to_integer(log["logIndex"])
-    }
+  defp parse_transfer_log(%{"topics" => [_topic, from_raw, to_raw], "data" => data} = log)
+       when is_binary(from_raw) and is_binary(to_raw) and is_binary(data) do
+    with {:ok, from} <- decode_address(from_raw),
+         {:ok, to} <- decode_address(to_raw),
+         {:ok, amount} <- decode_uint256(data),
+         {:ok, block_number} <- parse_optional_hex(log["blockNumber"]),
+         {:ok, log_index} <- parse_optional_hex(log["logIndex"]) do
+      %{
+        from: from,
+        to: to,
+        amount: amount,
+        tx_hash: log["transactionHash"],
+        block_number: block_number,
+        log_index: log_index
+      }
+    else
+      _error -> nil
+    end
   end
 
   defp parse_transfer_log(_other), do: nil
 
   defp pad_address("0x" <> hex) do
-    hex
-    |> String.downcase()
-    |> String.pad_leading(64, "0")
+    validated = String.downcase(hex)
+
+    if valid_hex?(validated) do
+      String.pad_leading(validated, 64, "0")
+    else
+      raise ArgumentError, "invalid hex in address: #{hex}"
+    end
   end
 
-  defp pad_address(hex) do
-    hex
-    |> String.downcase()
-    |> String.pad_leading(64, "0")
+  defp pad_address(hex) when is_binary(hex) do
+    validated = String.downcase(hex)
+
+    if valid_hex?(validated) do
+      String.pad_leading(validated, 64, "0")
+    else
+      raise ArgumentError, "invalid hex in address: #{hex}"
+    end
   end
 
   defp pad_uint256(amount) do
@@ -126,16 +153,32 @@ defmodule Meth.ERC20 do
     |> String.pad_leading(64, "0")
   end
 
-  defp decode_address("0x" <> hex) do
-    "0x" <> String.slice(hex, -40, 40)
+  # Validate that a topic is the expected 66 chars (0x + 64 hex) and extract the address.
+  defp decode_address("0x" <> hex) when byte_size(hex) == 64 do
+    {:ok, "0x" <> String.slice(hex, -40, 40)}
   end
 
-  defp decode_uint256("0x" <> hex) do
-    String.to_integer(hex, 16)
+  defp decode_address("0x" <> hex) when byte_size(hex) >= 40 do
+    {:ok, "0x" <> String.slice(hex, -40, 40)}
   end
 
-  defp decode_uint256(_other), do: 0
+  defp decode_address(_other), do: {:error, :invalid_address_topic}
 
-  defp hex_to_integer("0x" <> hex), do: String.to_integer(hex, 16)
-  defp hex_to_integer(nil), do: 0
+  defp decode_uint256("0x" <> hex) when byte_size(hex) > 0 do
+    {:ok, String.to_integer(hex, 16)}
+  rescue
+    ArgumentError -> {:error, :invalid_uint256}
+  end
+
+  defp decode_uint256(_other), do: {:error, :invalid_uint256}
+
+  defp parse_optional_hex(nil), do: {:ok, 0}
+  defp parse_optional_hex("0x" <> hex), do: {:ok, String.to_integer(hex, 16)}
+  defp parse_optional_hex(_other), do: {:ok, 0}
+
+  defp valid_hex?(""), do: true
+
+  defp valid_hex?(str) do
+    Regex.match?(~r/\A[0-9a-f]*\z/, str)
+  end
 end

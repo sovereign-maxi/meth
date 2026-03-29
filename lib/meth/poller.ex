@@ -14,7 +14,10 @@ defmodule Meth.Poller do
   - `:on_deposit` — callback `fn transfer -> :ok end` (required)
   - `:confirmations` — blocks to wait before confirming (default: 12)
   - `:poll_interval_ms` — polling interval (default: 15_000)
+  - `:max_pending` — maximum pending deposits tracked (default: 10_000)
+  - `:pending_ttl_blocks` — evict pending entries older than this many blocks (default: 1000)
   - `:name` — GenServer name (default: __MODULE__)
+  - `:client` — client module for RPC calls (default: `Meth.Client`)
   """
 
   use GenServer
@@ -23,6 +26,8 @@ defmodule Meth.Poller do
 
   @default_confirmations 12
   @default_poll_interval 15_000
+  @default_max_pending 10_000
+  @default_pending_ttl_blocks 1000
 
   # --- Public API ---
 
@@ -54,6 +59,9 @@ defmodule Meth.Poller do
     on_deposit = Keyword.fetch!(opts, :on_deposit)
     confirmations = Keyword.get(opts, :confirmations, @default_confirmations)
     interval = Keyword.get(opts, :poll_interval_ms, @default_poll_interval)
+    client = Keyword.get(opts, :client, default_client())
+    max_pending = Keyword.get(opts, :max_pending, @default_max_pending)
+    pending_ttl = Keyword.get(opts, :pending_ttl_blocks, @default_pending_ttl_blocks)
 
     state = %{
       rpc_url: rpc_url,
@@ -62,12 +70,15 @@ defmodule Meth.Poller do
       on_deposit: on_deposit,
       confirmations: confirmations,
       interval: interval,
+      client: client,
+      max_pending: max_pending,
+      pending_ttl: pending_ttl,
       last_block: 0,
       pending: %{}
     }
 
     # Get initial block number
-    case Meth.Client.block_number(rpc_url) do
+    case client.block_number(rpc_url) do
       {:ok, block} ->
         schedule_poll(interval)
         {:ok, %{state | last_block: block}}
@@ -93,8 +104,9 @@ defmodule Meth.Poller do
   def handle_info(:poll, state) do
     state1 = poll_for_deposits(state)
     state2 = check_confirmations(state1)
-    schedule_poll(state2.interval)
-    {:noreply, state2}
+    state3 = evict_stale_pending(state2)
+    schedule_poll(state3.interval)
+    {:noreply, state3}
   end
 
   # --- Private ---
@@ -104,49 +116,11 @@ defmodule Meth.Poller do
   end
 
   defp poll_for_deposits(state) do
-    case Meth.Client.block_number(state.rpc_url) do
-      {:ok, current_block} when current_block > state.last_block ->
-        addresses = MapSet.to_list(state.watched)
+    case state.client.block_number(state.rpc_url) do
+      {:ok, current_block} when is_integer(current_block) and current_block > state.last_block ->
+        do_poll_range(state, current_block)
 
-        filter =
-          Meth.ERC20.transfer_filter(
-            state.contract,
-            addresses,
-            state.last_block + 1,
-            current_block
-          )
-
-        case Meth.Client.get_logs(state.rpc_url, filter) do
-          {:ok, logs} when is_list(logs) ->
-            transfers = Meth.ERC20.parse_transfer_logs(logs)
-
-            pending =
-              Enum.reduce(transfers, state.pending, fn transfer, acc ->
-                key = "#{transfer.tx_hash}:#{transfer.log_index}"
-
-                if Map.has_key?(acc, key) do
-                  acc
-                else
-                  Logger.info(
-                    "Meth.Poller: deposit detected — #{transfer.amount} to #{transfer.to} (tx: #{transfer.tx_hash})"
-                  )
-
-                  Map.put(acc, key, %{
-                    transfer: transfer,
-                    detected_at: current_block,
-                    confirmed: false
-                  })
-                end
-              end)
-
-            %{state | last_block: current_block, pending: pending}
-
-          {:error, reason} ->
-            Logger.warning("Meth.Poller: get_logs failed: #{inspect(reason)}")
-            %{state | last_block: current_block}
-        end
-
-      {:ok, _same_block} ->
+      {:ok, _same_or_lower} ->
         state
 
       {:error, reason} ->
@@ -155,9 +129,57 @@ defmodule Meth.Poller do
     end
   end
 
+  defp do_poll_range(state, current_block) do
+    addresses = MapSet.to_list(state.watched)
+
+    # Cap the scan range to avoid huge log requests after downtime.
+    from_block = max(state.last_block + 1, current_block - 10_000)
+
+    case Meth.ERC20.transfer_filter(state.contract, addresses, from_block, current_block) do
+      {:error, _reason} ->
+        %{state | last_block: current_block}
+
+      filter ->
+        case state.client.get_logs(state.rpc_url, filter) do
+          {:ok, logs} when is_list(logs) ->
+            transfers = Meth.ERC20.parse_transfer_logs(logs)
+            pending = record_transfers(transfers, state.pending, current_block, state.max_pending)
+            %{state | last_block: current_block, pending: pending}
+
+          {:error, reason} ->
+            Logger.warning("Meth.Poller: get_logs failed: #{inspect(reason)}")
+            # Don't advance last_block on failure — retry the range next poll.
+            state
+        end
+    end
+  end
+
+  defp record_transfers(transfers, pending, current_block, max_pending) do
+    Enum.reduce(transfers, pending, fn transfer, acc ->
+      # Enforce max pending limit
+      if map_size(acc) >= max_pending do
+        acc
+      else
+        key = "#{transfer.tx_hash}:#{transfer.log_index}"
+
+        if Map.has_key?(acc, key) do
+          acc
+        else
+          Logger.debug("Meth.Poller: deposit detected (tx: #{transfer.tx_hash})")
+
+          Map.put(acc, key, %{
+            transfer: transfer,
+            detected_at: current_block,
+            confirmed: false
+          })
+        end
+      end
+    end)
+  end
+
   defp check_confirmations(state) do
-    case Meth.Client.block_number(state.rpc_url) do
-      {:ok, current_block} ->
+    case state.client.block_number(state.rpc_url) do
+      {:ok, current_block} when is_integer(current_block) ->
         {confirmed, _still_pending} =
           Enum.split_with(state.pending, fn {_key, entry} ->
             !entry.confirmed and
@@ -165,15 +187,7 @@ defmodule Meth.Poller do
           end)
 
         Enum.each(confirmed, fn {_key, entry} ->
-          Logger.info(
-            "Meth.Poller: deposit confirmed — #{entry.transfer.amount} to #{entry.transfer.to}"
-          )
-
-          try do
-            state.on_deposit.(entry.transfer)
-          rescue
-            error -> Logger.error("Meth.Poller: on_deposit callback failed: #{inspect(error)}")
-          end
+          invoke_callback(state.on_deposit, entry.transfer)
         end)
 
         confirmed_keys = Enum.map(confirmed, fn {key, _entry} -> key end)
@@ -185,7 +199,41 @@ defmodule Meth.Poller do
     end
   end
 
+  # Evict pending entries that are older than pending_ttl blocks.
+  # Prevents unbounded memory growth if confirmations never arrive.
+  defp evict_stale_pending(state) do
+    current = state.last_block
+
+    stale_keys =
+      state.pending
+      |> Enum.filter(fn {_key, entry} ->
+        current - entry.detected_at > state.pending_ttl
+      end)
+      |> Enum.map(fn {key, _entry} -> key end)
+
+    if stale_keys != [] do
+      Logger.warning("Meth.Poller: evicting #{length(stale_keys)} stale pending deposits")
+    end
+
+    %{state | pending: Map.drop(state.pending, stale_keys)}
+  end
+
+  # Run callback in a spawned task to avoid blocking the poller.
+  defp invoke_callback(callback, transfer) do
+    Task.start(fn ->
+      try do
+        callback.(transfer)
+      rescue
+        error -> Logger.error("Meth.Poller: on_deposit callback failed: #{inspect(error)}")
+      end
+    end)
+  end
+
   defp schedule_poll(interval) do
     Process.send_after(self(), :poll, interval)
+  end
+
+  defp default_client do
+    Application.get_env(:meth, :client, Meth.Client)
   end
 end
