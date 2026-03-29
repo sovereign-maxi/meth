@@ -84,7 +84,7 @@ defmodule Meth.Poller do
         {:ok, %{state | last_block: block}}
 
       {:error, reason} ->
-        Logger.warning("Meth.Poller: failed to get initial block: #{inspect(reason)}")
+        Logger.warning("Poller: failed to get initial block: #{inspect(reason)}")
         schedule_poll(interval)
         {:ok, state}
     end
@@ -129,7 +129,7 @@ defmodule Meth.Poller do
         state
 
       {:error, reason} ->
-        Logger.warning("Meth.Poller: block_number failed: #{inspect(reason)}")
+        Logger.warning("Poller: block_number failed: #{inspect(reason)}")
         state
     end
   end
@@ -152,7 +152,7 @@ defmodule Meth.Poller do
             %{state | last_block: current_block, pending: pending}
 
           {:error, reason} ->
-            Logger.warning("Meth.Poller: get_logs failed: #{inspect(reason)}")
+            Logger.warning("Poller: get_logs failed: #{inspect(reason)}")
             # Don't advance last_block on failure — retry the range next poll.
             state
         end
@@ -170,7 +170,7 @@ defmodule Meth.Poller do
         if Map.has_key?(acc, key) do
           acc
         else
-          Logger.debug("Meth.Poller: deposit detected (tx: #{transfer.tx_hash})")
+          Logger.debug("Poller: deposit detected (tx: #{transfer.tx_hash})")
 
           Map.put(acc, key, %{
             transfer: transfer,
@@ -220,7 +220,7 @@ defmodule Meth.Poller do
       |> Enum.map(fn {key, _entry} -> key end)
 
     if stale_keys != [] do
-      Logger.warning("Meth.Poller: evicting #{length(stale_keys)} stale pending deposits")
+      Logger.warning("Poller: evicting #{length(stale_keys)} stale pending deposits")
     end
 
     %{state | pending: Map.drop(state.pending, stale_keys)}
@@ -233,7 +233,7 @@ defmodule Meth.Poller do
       try do
         callback.(transfer)
       rescue
-        error -> Logger.error("Meth.Poller: on_deposit callback failed: #{inspect(error)}")
+        error -> Logger.error("Poller: on_deposit callback failed: #{inspect(error)}")
       end
     end)
   end
