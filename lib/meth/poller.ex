@@ -109,6 +109,11 @@ defmodule Meth.Poller do
     {:noreply, state3}
   end
 
+  # Catch-all for unexpected messages (e.g., Task exit signals).
+  def handle_info(_msg, state) do
+    {:noreply, state}
+  end
+
   # --- Private ---
 
   defp poll_for_deposits(%{watched: watched} = state) when map_size(watched) == 0 do
@@ -218,9 +223,10 @@ defmodule Meth.Poller do
     %{state | pending: Map.drop(state.pending, stale_keys)}
   end
 
-  # Run callback in a spawned task to avoid blocking the poller.
+  # Run callback in a spawned process to avoid blocking the poller.
+  # Links are trapped so crashes don't take down the poller.
   defp invoke_callback(callback, transfer) do
-    Task.start(fn ->
+    spawn(fn ->
       try do
         callback.(transfer)
       rescue

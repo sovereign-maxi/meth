@@ -8,6 +8,7 @@ defmodule Meth.ERC20.USDT do
 
   @mainnet_contract "0xdAC17F958D2ee523a2206206994597C13D831ec7"
   @decimals 6
+  @hex_re ~r/\A[0-9a-fA-F]*\z/
 
   @doc "Returns the USDt contract address on Ethereum mainnet."
   @spec contract_address() :: String.t()
@@ -43,29 +44,40 @@ defmodule Meth.ERC20.USDT do
   Convert a human-readable dollar amount to raw USDt units.
 
   Uses integer arithmetic to avoid floating-point precision loss.
+  Returns `{:error, :invalid_format}` for unparseable input.
 
   ## Examples
 
       iex> Meth.ERC20.USDT.to_raw("1.50")
-      1_500_000
+      {:ok, 1_500_000}
 
       iex> Meth.ERC20.USDT.to_raw("0.29")
-      290_000
+      {:ok, 290_000}
   """
-  @spec to_raw(String.t()) :: non_neg_integer()
+  @spec to_raw(String.t()) :: {:ok, non_neg_integer()} | {:error, :invalid_format}
   def to_raw(dollar_string) when is_binary(dollar_string) do
     case String.split(dollar_string, ".") do
       [whole] ->
-        String.to_integer(whole) * 1_000_000
+        case parse_int(whole) do
+          {:ok, w} when w >= 0 -> {:ok, w * 1_000_000}
+          _other -> {:error, :invalid_format}
+        end
 
       [whole, frac] ->
-        # Pad or truncate fractional part to 6 digits
-        padded = String.pad_trailing(String.slice(frac, 0, 6), 6, "0")
-        whole_part = String.to_integer(whole) * 1_000_000
-        frac_part = String.to_integer(padded)
-        whole_part + frac_part
+        with {:ok, w} when w >= 0 <- parse_int(whole),
+             true <- Regex.match?(~r/\A[0-9]+\z/, frac) do
+          padded = String.pad_trailing(String.slice(frac, 0, 6), 6, "0")
+          {:ok, w * 1_000_000 + String.to_integer(padded)}
+        else
+          _other -> {:error, :invalid_format}
+        end
+
+      _other ->
+        {:error, :invalid_format}
     end
   end
+
+  def to_raw(_other), do: {:error, :invalid_format}
 
   @doc "Query USDt balance for an address."
   @spec balance_of(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
@@ -81,27 +93,28 @@ defmodule Meth.ERC20.USDT do
   """
   @spec frozen?(String.t(), String.t()) :: {:ok, boolean()} | {:error, term()}
   def frozen?(rpc_url, address) do
-    # isBlackListed(address) selector = 0xe47d6060 (Tether-specific)
-    # Strip 0x prefix safely — only strip leading "0x", not all occurrences.
     bare =
       case address do
         "0x" <> rest -> rest
         other -> other
       end
 
-    padded = bare |> String.downcase() |> String.pad_leading(64, "0")
-    calldata = "0xe47d6060" <> padded
+    if Regex.match?(@hex_re, bare) do
+      padded = bare |> String.downcase() |> String.pad_leading(64, "0")
+      calldata = "0xe47d6060" <> padded
 
-    case Meth.Client.eth_call(rpc_url, %{"to" => contract_address(), "data" => calldata}) do
-      {:ok, "0x" <> hex} when byte_size(hex) > 0 ->
-        # Non-zero = frozen
-        {:ok, String.to_integer(hex, 16) != 0}
+      case Meth.Client.eth_call(rpc_url, %{"to" => contract_address(), "data" => calldata}) do
+        {:ok, "0x" <> hex} when byte_size(hex) > 0 ->
+          parse_frozen_result(hex)
 
-      {:ok, _other} ->
-        {:error, :unexpected_response}
+        {:ok, _other} ->
+          {:error, :unexpected_response}
 
-      {:error, reason} ->
-        {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
+      end
+    else
+      {:error, :invalid_address}
     end
   end
 
@@ -111,5 +124,19 @@ defmodule Meth.ERC20.USDT do
   @spec deposit_filter([String.t()], non_neg_integer(), non_neg_integer()) :: map()
   def deposit_filter(to_addresses, from_block, to_block) do
     Meth.ERC20.transfer_filter(contract_address(), to_addresses, from_block, to_block)
+  end
+
+  # --- Private ---
+
+  defp parse_int(str) do
+    {:ok, String.to_integer(str)}
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp parse_frozen_result(hex) do
+    {:ok, String.to_integer(hex, 16) != 0}
+  rescue
+    ArgumentError -> {:error, :invalid_response}
   end
 end

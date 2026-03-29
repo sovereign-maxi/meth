@@ -17,14 +17,17 @@ defmodule Meth.TxBuilder do
 
   Required params: `:rpc_url`, `:from`, `:contract`, `:to`, `:amount`.
   Returns a map with all transaction fields ready for signing.
+
+  Nonce is fetched using `"pending"` to account for unconfirmed
+  transactions in the mempool. If you manage nonces externally,
+  build the tx map yourself and pass it directly to `sign_transaction/2`.
   """
   @spec build_erc20_transfer(map()) :: {:ok, map()} | {:error, term()}
   def build_erc20_transfer(params) do
     with :ok <- validate_build_params(params),
-         {:ok, nonce} <- Meth.Client.get_transaction_count(params.rpc_url, params.from),
+         {:ok, calldata} <- Meth.ERC20.encode_transfer(params.to, params.amount),
+         {:ok, nonce} <- Meth.Client.get_transaction_count(params.rpc_url, params.from, "pending"),
          {:ok, gas_price} <- Meth.Client.gas_price(params.rpc_url) do
-      calldata = Meth.ERC20.encode_transfer(params.to, params.amount)
-
       tx = %{
         nonce: nonce,
         gas_price: gas_price,
@@ -43,7 +46,9 @@ defmodule Meth.TxBuilder do
   Sign a transaction with a private key using secp256k1.
 
   Returns the hex-encoded signed transaction ready for broadcast.
-  The private key should be a 32-byte binary.
+  The private key must be a 32-byte binary. The `tx` map must
+  include a `:from` field (the sender address) for recovery id
+  derivation, or the recovery id defaults to 0.
   """
   @spec sign_transaction(map(), binary()) :: {:ok, String.t()} | {:error, term()}
   def sign_transaction(tx, private_key)
@@ -56,17 +61,13 @@ defmodule Meth.TxBuilder do
     # Sign with :none digest — tx_hash is already keccak-256 hashed.
     case :crypto.sign(:ecdsa, :none, {:digest, tx_hash}, [private_key, :secp256k1]) do
       der_sig when is_binary(der_sig) ->
-        {r, s} = decode_der_signature(der_sig)
+        case decode_der_signature(der_sig) do
+          {:ok, r_bin, s_bin} ->
+            build_signed_tx(tx, tx_hash, r_bin, s_bin, private_key, chain_id)
 
-        # EIP-2: enforce low-s to prevent signature malleability.
-        {s_norm, v_adjust} = normalize_s(s)
-
-        v = chain_id * 2 + 35 + v_adjust
-        r_bin = pad_to_32(r)
-        s_bin = pad_to_32(:binary.encode_unsigned(s_norm))
-
-        signed = rlp_encode_signed(tx, r_bin, s_bin, v)
-        {:ok, "0x" <> Base.encode16(signed, case: :lower)}
+          :error ->
+            {:error, :invalid_signature_encoding}
+        end
 
       _other ->
         {:error, :signing_failed}
@@ -78,6 +79,29 @@ defmodule Meth.TxBuilder do
   end
 
   def sign_transaction(_tx, _private_key), do: {:error, :invalid_private_key}
+
+  # --- Signing Internals ---
+
+  defp build_signed_tx(tx, tx_hash, r_bin, s_bin, private_key, chain_id) do
+    # EIP-2: enforce low-s to prevent signature malleability.
+    s_int = :binary.decode_unsigned(s_bin)
+    {s_norm, s_flipped?} = normalize_s(s_int)
+
+    # Derive recovery id by trying both candidates against the known public key.
+    r_int = :binary.decode_unsigned(r_bin)
+    pubkey_64 = Meth.Secp256k1.derive_pubkey(private_key)
+    base_rid = Meth.Secp256k1.recovery_id(tx_hash, r_int, s_int, pubkey_64)
+
+    # If s was flipped for EIP-2, the recovery id flips too.
+    rid = if s_flipped?, do: 1 - base_rid, else: base_rid
+
+    v = chain_id * 2 + 35 + rid
+    r_padded = pad_to_32(r_bin)
+    s_padded = pad_to_32(:binary.encode_unsigned(s_norm))
+
+    signed = rlp_encode_signed(tx, r_padded, s_padded, v)
+    {:ok, "0x" <> Base.encode16(signed, case: :lower)}
+  end
 
   # --- Input Validation ---
 
@@ -100,24 +124,31 @@ defmodule Meth.TxBuilder do
 
   # Erlang :crypto.sign returns DER-encoded ECDSA signatures.
   # Format: 0x30 <total_len> 0x02 <r_len> <r_bytes> 0x02 <s_len> <s_bytes>
-  defp decode_der_signature(<<0x30, _total_len, 0x02, r_len, rest::binary>>) do
-    <<r_bytes::binary-size(r_len), 0x02, s_len, s_rest::binary>> = rest
-    <<s_bytes::binary-size(s_len), _trail::binary>> = s_rest
-    {strip_leading_zeros(r_bytes), strip_leading_zeros(s_bytes)}
+  defp decode_der_signature(<<0x30, _total_len, 0x02, r_len, rest::binary>>)
+       when r_len > 0 and r_len <= 33 do
+    case rest do
+      <<r_bytes::binary-size(r_len), 0x02, s_len, s_rest::binary>>
+      when s_len > 0 and s_len <= 33 ->
+        <<s_bytes::binary-size(s_len), _trail::binary>> = s_rest
+        {:ok, strip_leading_zeros(r_bytes), strip_leading_zeros(s_bytes)}
+
+      _other ->
+        :error
+    end
   end
+
+  defp decode_der_signature(_other), do: :error
 
   defp strip_leading_zeros(<<0, rest::binary>>), do: strip_leading_zeros(rest)
   defp strip_leading_zeros(bin), do: bin
 
   # --- EIP-2 s-value normalization ---
 
-  defp normalize_s(s_bin) when is_binary(s_bin) do
-    s_int = :binary.decode_unsigned(s_bin)
-
+  defp normalize_s(s_int) do
     if s_int > @secp256k1_half_n do
-      {@secp256k1_n - s_int, 1}
+      {@secp256k1_n - s_int, true}
     else
-      {s_int, 0}
+      {s_int, false}
     end
   end
 

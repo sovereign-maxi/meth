@@ -55,31 +55,47 @@ defmodule Meth.ERC20.USDTTest do
 
   describe "to_raw/1" do
     test "converts 1.50 to raw" do
-      assert USDT.to_raw("1.50") == 1_500_000
+      assert {:ok, 1_500_000} = USDT.to_raw("1.50")
     end
 
     test "converts 0.01 to raw" do
-      assert USDT.to_raw("0.01") == 10_000
+      assert {:ok, 10_000} = USDT.to_raw("0.01")
     end
 
     test "converts whole number" do
-      assert USDT.to_raw("100.00") == 100_000_000
+      assert {:ok, 100_000_000} = USDT.to_raw("100.00")
     end
 
     test "converts zero" do
-      assert USDT.to_raw("0.00") == 0
+      assert {:ok, 0} = USDT.to_raw("0.00")
     end
 
     test "converts number without decimal" do
-      assert USDT.to_raw("50") == 50_000_000
+      assert {:ok, 50_000_000} = USDT.to_raw("50")
     end
 
     test "converts string with trailing zeros" do
-      assert USDT.to_raw("1.10") == 1_100_000
+      assert {:ok, 1_100_000} = USDT.to_raw("1.10")
     end
 
     test "converts 0.29 without floating-point error" do
-      assert USDT.to_raw("0.29") == 290_000
+      assert {:ok, 290_000} = USDT.to_raw("0.29")
+    end
+
+    test "rejects negative amounts" do
+      assert {:error, :invalid_format} = USDT.to_raw("-5.00")
+    end
+
+    test "rejects non-numeric input" do
+      assert {:error, :invalid_format} = USDT.to_raw("abc")
+    end
+
+    test "rejects multiple decimal points" do
+      assert {:error, :invalid_format} = USDT.to_raw("1.2.3")
+    end
+
+    test "rejects non-binary input" do
+      assert {:error, :invalid_format} = USDT.to_raw(123)
     end
   end
 end

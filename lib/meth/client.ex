@@ -109,10 +109,16 @@ defmodule Meth.Client do
     end
   end
 
-  @doc "Get transaction count (nonce) for an address."
-  @spec get_transaction_count(rpc_url(), address()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def get_transaction_count(url, address) do
-    case rpc(url, "eth_getTransactionCount", [address, "latest"]) do
+  @doc """
+  Get transaction count (nonce) for an address.
+
+  The `block` parameter defaults to `"latest"`. Use `"pending"` to
+  account for unconfirmed transactions in the mempool.
+  """
+  @spec get_transaction_count(rpc_url(), address(), String.t()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def get_transaction_count(url, address, block \\ "latest") do
+    case rpc(url, "eth_getTransactionCount", [address, block]) do
       {:ok, hex} -> parse_hex_result(hex)
       error -> error
     end
@@ -147,10 +153,14 @@ defmodule Meth.Client do
 
   defp parse_hex_result("0x" <> hex) when byte_size(hex) > 0 do
     {:ok, String.to_integer(hex, 16)}
+  rescue
+    ArgumentError -> {:error, :invalid_hex}
   end
 
   defp parse_hex_result(hex) when is_binary(hex) and byte_size(hex) > 0 do
     {:ok, String.to_integer(hex, 16)}
+  rescue
+    ArgumentError -> {:error, :invalid_hex}
   end
 
   defp parse_hex_result(_other), do: {:error, :invalid_hex}

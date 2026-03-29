@@ -27,7 +27,6 @@ defmodule Meth.MixProject do
     [
       {:jason, "~> 1.4"},
       {:finch, "~> 0.19"},
-      {:telemetry, "~> 1.3"},
 
       # Dev/test
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},

@@ -9,6 +9,9 @@ defmodule Meth.ERC20 do
   # ERC-20 Transfer event topic (keccak256 of "Transfer(address,address,uint256)")
   @transfer_topic "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
+  # Pre-compiled regex for hex validation
+  @hex_re ~r/\A[0-9a-f]*\z/
+
   @doc "Returns the Transfer event topic hash."
   @spec transfer_topic() :: String.t()
   def transfer_topic, do: @transfer_topic
@@ -17,12 +20,14 @@ defmodule Meth.ERC20 do
   Encode a `balanceOf(address)` call.
 
   Returns the hex-encoded calldata for an eth_call.
+  Returns `{:error, :invalid_hex}` if the address contains non-hex characters.
   """
-  @spec encode_balance_of(String.t()) :: String.t()
+  @spec encode_balance_of(String.t()) :: {:ok, String.t()} | {:error, :invalid_hex}
   def encode_balance_of(address) do
-    # balanceOf(address) selector = 0x70a08231
-    padded = pad_address(address)
-    "0x70a08231" <> padded
+    case pad_address(address) do
+      {:ok, padded} -> {:ok, "0x70a08231" <> padded}
+      error -> error
+    end
   end
 
   @doc """
@@ -30,14 +35,23 @@ defmodule Meth.ERC20 do
 
   Returns the hex-encoded calldata for a transaction.
   The amount must be a non-negative integer.
+  Returns `{:error, :invalid_hex}` if the address is invalid,
+  or `{:error, :invalid_amount}` for non-integer/negative amounts.
   """
-  @spec encode_transfer(String.t(), non_neg_integer()) :: String.t()
+  @spec encode_transfer(String.t(), non_neg_integer()) ::
+          {:ok, String.t()} | {:error, :invalid_hex | :invalid_amount}
   def encode_transfer(to_address, amount) when is_integer(amount) and amount >= 0 do
-    # transfer(address,uint256) selector = 0xa9059cbb
-    padded_to = pad_address(to_address)
-    padded_amount = pad_uint256(amount)
-    "0xa9059cbb" <> padded_to <> padded_amount
+    case pad_address(to_address) do
+      {:ok, padded_to} ->
+        padded_amount = pad_uint256(amount)
+        {:ok, "0xa9059cbb" <> padded_to <> padded_amount}
+
+      error ->
+        error
+    end
   end
+
+  def encode_transfer(_to_address, _amount), do: {:error, :invalid_amount}
 
   @doc """
   Parse ERC-20 Transfer events from log entries.
@@ -55,21 +69,31 @@ defmodule Meth.ERC20 do
 
   @doc """
   Query the balance of an ERC-20 token for an address.
+
+  Returns `{:error, :no_data}` if the contract returns empty or
+  insufficient data (e.g., contract doesn't implement balanceOf).
   """
   @spec balance_of(String.t(), String.t(), String.t()) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def balance_of(rpc_url, contract, address) do
-    calldata = encode_balance_of(address)
+    case encode_balance_of(address) do
+      {:ok, calldata} ->
+        case Meth.Client.eth_call(rpc_url, %{"to" => contract, "data" => calldata}) do
+          {:ok, "0x" <> hex} when byte_size(hex) >= 64 ->
+            parse_balance_hex(hex)
 
-    case Meth.Client.eth_call(rpc_url, %{"to" => contract, "data" => calldata}) do
-      {:ok, "0x" <> hex} when byte_size(hex) >= 64 ->
-        {:ok, String.to_integer(String.slice(hex, 0, 64), 16)}
+          {:ok, "0x"} ->
+            {:error, :no_data}
 
-      {:ok, _other} ->
-        {:ok, 0}
+          {:ok, "0x" <> _short} ->
+            {:error, :no_data}
 
-      {:error, reason} ->
-        {:error, reason}
+          {:error, reason} ->
+            {:error, reason}
+        end
+
+      error ->
+        error
     end
   end
 
@@ -82,7 +106,15 @@ defmodule Meth.ERC20 do
           map() | {:error, :invalid_block_range}
   def transfer_filter(contract, to_addresses, from_block, to_block)
       when from_block <= to_block do
-    to_topics = Enum.map(to_addresses, fn addr -> "0x" <> pad_address(addr) end)
+    to_topics =
+      to_addresses
+      |> Enum.map(fn addr ->
+        case pad_address(addr) do
+          {:ok, padded} -> "0x" <> padded
+          {:error, _reason} -> nil
+        end
+      end)
+      |> Enum.reject(&is_nil/1)
 
     %{
       "address" => contract,
@@ -130,9 +162,9 @@ defmodule Meth.ERC20 do
     validated = String.downcase(hex)
 
     if valid_hex?(validated) do
-      String.pad_leading(validated, 64, "0")
+      {:ok, String.pad_leading(validated, 64, "0")}
     else
-      raise ArgumentError, "invalid hex in address: #{hex}"
+      {:error, :invalid_hex}
     end
   end
 
@@ -140,9 +172,9 @@ defmodule Meth.ERC20 do
     validated = String.downcase(hex)
 
     if valid_hex?(validated) do
-      String.pad_leading(validated, 64, "0")
+      {:ok, String.pad_leading(validated, 64, "0")}
     else
-      raise ArgumentError, "invalid hex in address: #{hex}"
+      {:error, :invalid_hex}
     end
   end
 
@@ -153,7 +185,13 @@ defmodule Meth.ERC20 do
     |> String.pad_leading(64, "0")
   end
 
-  # Validate that a topic is the expected 66 chars (0x + 64 hex) and extract the address.
+  defp parse_balance_hex(hex) do
+    {:ok, String.to_integer(String.slice(hex, 0, 64), 16)}
+  rescue
+    ArgumentError -> {:error, :invalid_balance_data}
+  end
+
+  # Validate that a topic is properly formatted and extract the address.
   defp decode_address("0x" <> hex) when byte_size(hex) == 64 do
     {:ok, "0x" <> String.slice(hex, -40, 40)}
   end
@@ -173,12 +211,15 @@ defmodule Meth.ERC20 do
   defp decode_uint256(_other), do: {:error, :invalid_uint256}
 
   defp parse_optional_hex(nil), do: {:ok, 0}
-  defp parse_optional_hex("0x" <> hex), do: {:ok, String.to_integer(hex, 16)}
+
+  defp parse_optional_hex("0x" <> hex) do
+    {:ok, String.to_integer(hex, 16)}
+  rescue
+    ArgumentError -> {:ok, 0}
+  end
+
   defp parse_optional_hex(_other), do: {:ok, 0}
 
   defp valid_hex?(""), do: true
-
-  defp valid_hex?(str) do
-    Regex.match?(~r/\A[0-9a-f]*\z/, str)
-  end
+  defp valid_hex?(str), do: Regex.match?(@hex_re, str)
 end

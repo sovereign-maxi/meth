@@ -20,54 +20,69 @@ defmodule Meth.ERC20Test do
 
   describe "encode_balance_of/1" do
     test "uses correct function selector" do
-      result = ERC20.encode_balance_of("0xabcdef1234567890abcdef1234567890abcdef12")
+      {:ok, result} = ERC20.encode_balance_of("0xabcdef1234567890abcdef1234567890abcdef12")
       assert String.starts_with?(result, "0x70a08231")
     end
 
     test "pads address to 32 bytes (64 hex chars)" do
-      result = ERC20.encode_balance_of("0xabcdef1234567890abcdef1234567890abcdef12")
+      {:ok, result} = ERC20.encode_balance_of("0xabcdef1234567890abcdef1234567890abcdef12")
       # selector (10 chars) + padded address (64 chars) = 74 chars
       assert byte_size(result) == 74
     end
 
     test "strips 0x prefix from address before padding" do
-      result = ERC20.encode_balance_of("0xabcdef1234567890abcdef1234567890abcdef12")
-      # After selector, should have 24 leading zeros + 40 char address
+      {:ok, result} = ERC20.encode_balance_of("0xabcdef1234567890abcdef1234567890abcdef12")
       <<_selector::binary-10, padded::binary>> = result
       assert String.starts_with?(padded, String.duplicate("0", 24))
       assert String.ends_with?(padded, "abcdef1234567890abcdef1234567890abcdef12")
     end
 
     test "handles address without 0x prefix" do
-      result = ERC20.encode_balance_of("abcdef1234567890abcdef1234567890abcdef12")
+      {:ok, result} = ERC20.encode_balance_of("abcdef1234567890abcdef1234567890abcdef12")
       assert String.starts_with?(result, "0x70a08231")
       assert byte_size(result) == 74
+    end
+
+    test "returns error for non-hex address" do
+      assert {:error, :invalid_hex} = ERC20.encode_balance_of("0xZZZZZZ")
     end
   end
 
   describe "encode_transfer/2" do
     test "uses correct function selector" do
-      result = ERC20.encode_transfer("0xabcdef1234567890abcdef1234567890abcdef12", 1_000_000)
+      {:ok, result} =
+        ERC20.encode_transfer("0xabcdef1234567890abcdef1234567890abcdef12", 1_000_000)
+
       assert String.starts_with?(result, "0xa9059cbb")
     end
 
     test "pads address and amount to 32 bytes each" do
-      result = ERC20.encode_transfer("0xabcdef1234567890abcdef1234567890abcdef12", 1_000_000)
+      {:ok, result} =
+        ERC20.encode_transfer("0xabcdef1234567890abcdef1234567890abcdef12", 1_000_000)
+
       # selector (10) + padded address (64) + padded amount (64) = 138
       assert byte_size(result) == 138
     end
 
     test "encodes amount correctly" do
-      result = ERC20.encode_transfer("0xabcdef1234567890abcdef1234567890abcdef12", 255)
+      {:ok, result} = ERC20.encode_transfer("0xabcdef1234567890abcdef1234567890abcdef12", 255)
       # 255 = 0xff
       <<_selector::binary-10, _address::binary-64, amount_hex::binary>> = result
       assert amount_hex == String.duplicate("0", 62) <> "ff"
     end
 
     test "encodes zero amount" do
-      result = ERC20.encode_transfer("0xabcdef1234567890abcdef1234567890abcdef12", 0)
+      {:ok, result} = ERC20.encode_transfer("0xabcdef1234567890abcdef1234567890abcdef12", 0)
       <<_selector::binary-10, _address::binary-64, amount_hex::binary>> = result
       assert amount_hex == String.duplicate("0", 64)
+    end
+
+    test "returns error for negative amount" do
+      assert {:error, :invalid_amount} = ERC20.encode_transfer("0xaabb", -1)
+    end
+
+    test "returns error for non-hex address" do
+      assert {:error, :invalid_hex} = ERC20.encode_transfer("0xZZZZ", 100)
     end
   end
 
@@ -149,7 +164,6 @@ defmodule Meth.ERC20Test do
         }
       ]
 
-      # Should filter out (parse_transfer_log returns nil for wrong arity)
       assert ERC20.parse_transfer_logs(logs) == []
     end
   end
