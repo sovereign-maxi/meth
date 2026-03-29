@@ -69,7 +69,7 @@ defmodule Meth.Secp256k1 do
       {:ok, qx_bin <> qy_bin}
     end
   rescue
-    _error -> :error
+    _error in [ArithmeticError, MatchError, RuntimeError] -> :error
   end
 
   # Compute y-coordinate from x on secp256k1: y² = x³ + 7 (mod p).

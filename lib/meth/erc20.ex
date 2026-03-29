@@ -191,13 +191,15 @@ defmodule Meth.ERC20 do
     ArgumentError -> {:error, :invalid_balance_data}
   end
 
-  # Validate that a topic is properly formatted and extract the address.
-  defp decode_address("0x" <> hex) when byte_size(hex) == 64 do
-    {:ok, "0x" <> String.slice(hex, -40, 40)}
-  end
-
+  # Validate that a topic is properly formatted hex and extract the address.
   defp decode_address("0x" <> hex) when byte_size(hex) >= 40 do
-    {:ok, "0x" <> String.slice(hex, -40, 40)}
+    addr = String.slice(hex, -40, 40)
+
+    if valid_hex?(String.downcase(addr)) do
+      {:ok, "0x" <> String.downcase(addr)}
+    else
+      {:error, :invalid_address_topic}
+    end
   end
 
   defp decode_address(_other), do: {:error, :invalid_address_topic}

@@ -28,26 +28,31 @@ defmodule Meth.Client do
   def rpc(url, method, params \\ [], opts \\ []) do
     timeout = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
 
-    body =
-      Jason.encode!(%{
-        jsonrpc: "2.0",
-        method: method,
-        params: params,
-        id: System.unique_integer([:positive])
-      })
+    payload = %{
+      jsonrpc: "2.0",
+      method: method,
+      params: params,
+      id: System.unique_integer([:positive])
+    }
 
-    headers = [{"content-type", "application/json"}]
-    request = Finch.build(:post, url, headers, body)
+    case Jason.encode(payload) do
+      {:ok, body} ->
+        headers = [{"content-type", "application/json"}]
+        request = Finch.build(:post, url, headers, body)
 
-    case Finch.request(request, finch_name(), receive_timeout: timeout) do
-      {:ok, %Finch.Response{status: 200, body: resp_body}} ->
-        parse_rpc_response(resp_body)
+        case Finch.request(request, finch_name(), receive_timeout: timeout) do
+          {:ok, %Finch.Response{status: 200, body: resp_body}} ->
+            parse_rpc_response(resp_body)
 
-      {:ok, %Finch.Response{status: status}} ->
-        {:error, {:http_error, status}}
+          {:ok, %Finch.Response{status: status}} ->
+            {:error, {:http_error, status}}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
 
       {:error, reason} ->
-        {:error, reason}
+        {:error, {:json_encode, reason}}
     end
   end
 

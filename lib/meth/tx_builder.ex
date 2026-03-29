@@ -25,17 +25,18 @@ defmodule Meth.TxBuilder do
   @spec build_erc20_transfer(map()) :: {:ok, map()} | {:error, term()}
   def build_erc20_transfer(params) do
     with :ok <- validate_build_params(params),
-         {:ok, calldata} <- Meth.ERC20.encode_transfer(params.to, params.amount),
-         {:ok, nonce} <- Meth.Client.get_transaction_count(params.rpc_url, params.from, "pending"),
-         {:ok, gas_price} <- Meth.Client.gas_price(params.rpc_url) do
+         {:ok, calldata} <- Meth.ERC20.encode_transfer(params[:to], params[:amount]),
+         {:ok, nonce} <-
+           Meth.Client.get_transaction_count(params[:rpc_url], params[:from], "pending"),
+         {:ok, gas_price} <- Meth.Client.gas_price(params[:rpc_url]) do
       tx = %{
         nonce: nonce,
         gas_price: gas_price,
         gas_limit: Meth.Gas.erc20_transfer_gas(),
-        to: params.contract,
+        to: params[:contract],
         value: 0,
         data: calldata,
-        from: params.from
+        from: params[:from]
       }
 
       {:ok, tx}

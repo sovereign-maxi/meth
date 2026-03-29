@@ -9,6 +9,7 @@ defmodule Meth.ERC20.USDT do
   @mainnet_contract "0xdAC17F958D2ee523a2206206994597C13D831ec7"
   @decimals 6
   @hex_re ~r/\A[0-9a-fA-F]*\z/
+  @digits_re ~r/\A[0-9]+\z/
 
   @doc "Returns the USDt contract address on Ethereum mainnet."
   @spec contract_address() :: String.t()
@@ -65,7 +66,7 @@ defmodule Meth.ERC20.USDT do
 
       [whole, frac] ->
         with {:ok, w} when w >= 0 <- parse_int(whole),
-             true <- Regex.match?(~r/\A[0-9]+\z/, frac) do
+             true <- Regex.match?(@digits_re, frac) do
           padded = String.pad_trailing(String.slice(frac, 0, 6), 6, "0")
           {:ok, w * 1_000_000 + String.to_integer(padded)}
         else

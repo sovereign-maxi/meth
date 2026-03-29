@@ -206,13 +206,16 @@ defmodule Meth.Poller do
 
   # Evict pending entries that are older than pending_ttl blocks.
   # Prevents unbounded memory growth if confirmations never arrive.
+  # Skips eviction if last_block is 0 (not yet synced).
+  defp evict_stale_pending(%{last_block: 0} = state), do: state
+
   defp evict_stale_pending(state) do
     current = state.last_block
 
     stale_keys =
       state.pending
       |> Enum.filter(fn {_key, entry} ->
-        current - entry.detected_at > state.pending_ttl
+        current > entry.detected_at and current - entry.detected_at > state.pending_ttl
       end)
       |> Enum.map(fn {key, _entry} -> key end)
 
@@ -223,8 +226,8 @@ defmodule Meth.Poller do
     %{state | pending: Map.drop(state.pending, stale_keys)}
   end
 
-  # Run callback in a spawned process to avoid blocking the poller.
-  # Links are trapped so crashes don't take down the poller.
+  # Run callback in an unlinked spawned process to avoid blocking
+  # the poller. Crashes in the callback are isolated.
   defp invoke_callback(callback, transfer) do
     spawn(fn ->
       try do
