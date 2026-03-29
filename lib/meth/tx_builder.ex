@@ -60,18 +60,15 @@ defmodule Meth.TxBuilder do
     tx_hash = :crypto.hash(:keccak_256, rlp_data)
 
     # Sign with :none digest — tx_hash is already keccak-256 hashed.
-    case :crypto.sign(:ecdsa, :none, {:digest, tx_hash}, [private_key, :secp256k1]) do
-      der_sig when is_binary(der_sig) ->
-        case decode_der_signature(der_sig) do
-          {:ok, r_bin, s_bin} ->
-            build_signed_tx(tx, tx_hash, r_bin, s_bin, private_key, chain_id)
+    # :crypto.sign returns a binary on success or raises on failure.
+    der_sig = :crypto.sign(:ecdsa, :none, {:digest, tx_hash}, [private_key, :secp256k1])
 
-          :error ->
-            {:error, :invalid_signature_encoding}
-        end
+    case decode_der_signature(der_sig) do
+      {:ok, r_bin, s_bin} ->
+        build_signed_tx(tx, tx_hash, r_bin, s_bin, private_key, chain_id)
 
-      _other ->
-        {:error, :signing_failed}
+      :error ->
+        {:error, :invalid_signature_encoding}
     end
   rescue
     _error ->
