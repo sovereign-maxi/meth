@@ -7,7 +7,7 @@ defmodule Meth.MockClient do
   Falls back to sensible defaults when no override is set.
   """
 
-  @mock_table :meth_mock_responses
+  @mock_table Meth.MockClient
 
   # --- Setup ---
 
