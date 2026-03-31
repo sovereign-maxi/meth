@@ -28,13 +28,21 @@ defmodule Meth.Gas do
 
   @doc """
   Convert wei to gwei for display.
+
+  Returns a float for sub-gwei precision. For transaction construction,
+  use integer wei directly — never convert through float.
   """
   @spec wei_to_gwei(non_neg_integer()) :: float()
-  def wei_to_gwei(wei), do: wei / 1_000_000_000
+  def wei_to_gwei(wei) when is_integer(wei), do: wei / 1_000_000_000
 
   @doc """
   Convert gwei to wei.
+
+  Accepts integer or float gwei. Uses `round/1` for float inputs.
+  For transaction construction, prefer integer gwei to avoid
+  floating-point precision loss.
   """
   @spec gwei_to_wei(number()) :: non_neg_integer()
-  def gwei_to_wei(gwei), do: round(gwei * 1_000_000_000)
+  def gwei_to_wei(gwei) when is_integer(gwei), do: gwei * 1_000_000_000
+  def gwei_to_wei(gwei) when is_float(gwei), do: round(gwei * 1_000_000_000)
 end

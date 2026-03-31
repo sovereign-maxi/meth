@@ -71,8 +71,8 @@ defmodule Meth.TxBuilder do
         {:error, :invalid_signature_encoding}
     end
   rescue
-    _error ->
-      Logger.error("TxBuilder: signing failed")
+    error ->
+      Logger.error("TxBuilder: signing failed: #{Exception.message(error)}")
       {:error, :signing_failed}
   end
 

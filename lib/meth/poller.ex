@@ -163,6 +163,7 @@ defmodule Meth.Poller do
     Enum.reduce(transfers, pending, fn transfer, acc ->
       # Enforce max pending limit
       if map_size(acc) >= max_pending do
+        Logger.warning("Poller: max_pending (#{max_pending}) reached, dropping deposit")
         acc
       else
         key = "#{transfer.tx_hash}:#{transfer.log_index}"
@@ -229,11 +230,12 @@ defmodule Meth.Poller do
   # Run callback in an unlinked spawned process to avoid blocking
   # the poller. Crashes in the callback are isolated.
   defp invoke_callback(callback, transfer) do
-    spawn(fn ->
+    Task.start(fn ->
       try do
         callback.(transfer)
-      rescue
-        error -> Logger.error("Poller: on_deposit callback failed: #{inspect(error)}")
+      catch
+        kind, reason ->
+          Logger.error("Poller: on_deposit callback failed (#{kind}): #{inspect(reason)}")
       end
     end)
   end

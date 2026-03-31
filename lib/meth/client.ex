@@ -142,8 +142,14 @@ defmodule Meth.Client do
       {:ok, %{"error" => error}} when error != nil ->
         {:error, {:rpc_error, error}}
 
+      {:ok, %{"result" => nil}} ->
+        {:ok, nil}
+
       {:ok, %{"result" => result}} ->
         {:ok, result}
+
+      {:ok, _other} ->
+        {:error, :unexpected_response}
 
       {:error, reason} ->
         {:error, {:json_decode, reason}}
