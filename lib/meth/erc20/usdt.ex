@@ -13,9 +13,7 @@ defmodule Meth.ERC20.USDT do
 
   @doc "Returns the USDt contract address on Ethereum mainnet."
   @spec contract_address() :: String.t()
-  def contract_address do
-    Application.get_env(:meth, :usdt_contract, @mainnet_contract)
-  end
+  def contract_address, do: @mainnet_contract
 
   @doc "Returns the number of decimals for USDt (6)."
   @spec decimals() :: non_neg_integer()
@@ -66,8 +64,11 @@ defmodule Meth.ERC20.USDT do
 
       [whole, frac] ->
         with {:ok, w} when w >= 0 <- parse_int(whole),
-             true <- Regex.match?(@digits_re, frac) do
-          padded = String.pad_trailing(String.slice(frac, 0, 6), 6, "0")
+             true <- Regex.match?(@digits_re, frac),
+             # Reject rather than truncate — a money parser must not
+             # silently drop sub-unit precision.
+             true <- byte_size(frac) <= 6 do
+          padded = String.pad_trailing(frac, 6, "0")
           {:ok, w * 1_000_000 + String.to_integer(padded)}
         else
           _other -> {:error, :invalid_format}
@@ -100,7 +101,7 @@ defmodule Meth.ERC20.USDT do
         other -> other
       end
 
-    if Regex.match?(@hex_re, bare) do
+    if Regex.match?(@hex_re, bare) and byte_size(bare) == 40 do
       padded = bare |> String.downcase() |> String.pad_leading(64, "0")
       calldata = "0xe47d6060" <> padded
 

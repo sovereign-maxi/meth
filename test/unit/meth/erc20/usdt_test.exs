@@ -97,5 +97,10 @@ defmodule Meth.ERC20.USDTTest do
     test "rejects non-binary input" do
       assert {:error, :invalid_format} = USDT.to_raw(123)
     end
+
+    test "rejects more than 6 decimal places instead of truncating" do
+      # Pre-fix this silently became 1.000000 — dust dropped on the floor.
+      assert {:error, :invalid_format} = USDT.to_raw("1.0000009")
+    end
   end
 end

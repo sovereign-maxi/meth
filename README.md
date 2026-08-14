@@ -4,6 +4,8 @@ Because doing Ethereum is just as bad as doing meth.
 
 Stateless Ethereum primitives: JSON-RPC client, ERC-20 token operations, deposit watching, gas estimation, and transaction building with EIP-155/EIP-2 signing. Products depend on Meth for all Ethereum chain interactions.
 
+Source: [github.com/sovereign-maxi/meth](https://github.com/sovereign-maxi/meth)
+
 ## Installation
 
 Add `meth` to your dependencies in `mix.exs`:
@@ -54,8 +56,9 @@ end
 | `Meth.ERC20.USDT` | USDt-specific — `contract_address/0`, `decimals/0`, `format/1`, `to_raw/1`, `balance_of/2`, `frozen?/2`, `deposit_filter/3` |
 | `Meth.Gas` | Gas utilities — `erc20_transfer_gas/0`, `estimate_transfer_fee/1`, `wei_to_gwei/1`, `gwei_to_wei/1` |
 | `Meth.Poller` | GenServer deposit watcher — `start_link/1`, `watch_address/2`, `unwatch_address/2` |
-| `Meth.TxBuilder` | Build and sign ERC-20 transfers — `build_erc20_transfer/1`, `sign_transaction/2` |
+| `Meth.TxBuilder` | Build and sign ERC-20 transfers — `build_erc20_transfer/1`, `sign_transaction/3` |
 | `Meth.Secp256k1` | EC point recovery for ECDSA v-value derivation — `recovery_id/4`, `derive_pubkey/1` |
+| `Meth.Keccak` | Pure-Elixir Keccak-256 (Ethereum digest — not SHA3-256) for runtimes where OpenSSL doesn't ship keccak |
 
 ## Usage
 
@@ -162,8 +165,10 @@ alias Meth.TxBuilder
   amount: 1_500_000
 })
 
-# Sign with 32-byte private key (EIP-155 + EIP-2 compliant)
-{:ok, signed_hex} = TxBuilder.sign_transaction(tx, private_key_bytes)
+# Sign with 32-byte private key (EIP-155 + EIP-2 compliant).
+# chain_id is a required argument — signing for the wrong chain
+# must never happen silently.
+{:ok, signed_hex} = TxBuilder.sign_transaction(tx, private_key_bytes, 1)
 
 # Broadcast
 {:ok, tx_hash} = Meth.Client.send_raw_transaction(rpc_url, signed_hex)
@@ -220,13 +225,13 @@ Meth is a **stateless library** — all functions take an RPC URL and return res
 ```elixir
 # config/config.exs
 config :meth,
-  chain_id: 1,             # Ethereum mainnet (override for testnets)
   finch_name: Meth.Finch   # Finch pool name (must be started by your app)
-
-# Optional: override USDt contract address
-config :meth,
-  usdt_contract: "0x..."   # Defaults to mainnet USDt
 ```
+
+The chain id is a required argument to `TxBuilder.sign_transaction/3`
+(EIP-155 binds the signature to it), and the USDt contract address is a
+constant (`Meth.ERC20.USDT.contract_address/0`); neither is read from
+application env.
 
 ## Development
 
@@ -271,4 +276,4 @@ end
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

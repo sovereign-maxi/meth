@@ -142,7 +142,8 @@ defmodule Meth.Poller do
 
     case Meth.ERC20.transfer_filter(state.contract, addresses, from_block, current_block) do
       {:error, _reason} ->
-        %{state | last_block: current_block}
+        # Don't advance last_block on failure — retry the range next poll.
+        state
 
       filter ->
         case state.client.get_logs(state.rpc_url, filter) do
@@ -188,7 +189,10 @@ defmodule Meth.Poller do
       {:ok, current_block} when is_integer(current_block) ->
         {confirmed, _still_pending} =
           Enum.split_with(state.pending, fn {_key, entry} ->
-            !entry.confirmed and
+            # block_number 0 means the log was missing its fields at
+            # parse time — it must never confirm. (The parser now
+            # drops such logs; this is the belt-and-braces guard.)
+            !entry.confirmed and entry.transfer.block_number > 0 and
               current_block - entry.transfer.block_number >= state.confirmations
           end)
 

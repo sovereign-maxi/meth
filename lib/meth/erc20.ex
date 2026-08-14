@@ -39,7 +39,7 @@ defmodule Meth.ERC20 do
   or `{:error, :invalid_amount}` for non-integer/negative amounts.
   """
   @spec encode_transfer(String.t(), non_neg_integer()) ::
-          {:ok, String.t()} | {:error, :invalid_hex | :invalid_amount}
+          {:ok, String.t()} | {:error, :invalid_hex | :invalid_address | :invalid_amount}
   def encode_transfer(to_address, amount) when is_integer(amount) and amount >= 0 do
     case pad_address(to_address) do
       {:ok, padded_to} ->
@@ -141,13 +141,14 @@ defmodule Meth.ERC20 do
     with {:ok, from} <- decode_address(from_raw),
          {:ok, to} <- decode_address(to_raw),
          {:ok, amount} <- decode_uint256(data),
-         {:ok, block_number} <- parse_optional_hex(log["blockNumber"]),
-         {:ok, log_index} <- parse_optional_hex(log["logIndex"]) do
+         {:ok, block_number} <- parse_required_hex(log["blockNumber"]),
+         {:ok, log_index} <- parse_required_hex(log["logIndex"]),
+         {:ok, tx_hash} <- fetch_binary(log, "transactionHash") do
       %{
         from: from,
         to: to,
         amount: amount,
-        tx_hash: log["transactionHash"],
+        tx_hash: tx_hash,
         block_number: block_number,
         log_index: log_index
       }
@@ -158,25 +159,22 @@ defmodule Meth.ERC20 do
 
   defp parse_transfer_log(_other), do: nil
 
-  defp pad_address("0x" <> hex) do
-    validated = String.downcase(hex)
-
-    if valid_hex?(validated) do
-      {:ok, String.pad_leading(validated, 64, "0")}
-    else
-      {:error, :invalid_hex}
-    end
-  end
+  # An address is exactly 40 hex chars (20 bytes), with or without the
+  # 0x prefix. Anything else would silently zero-pad into a different
+  # (likely burn) address in calldata.
+  defp pad_address("0x" <> hex), do: pad_address(hex)
 
   defp pad_address(hex) when is_binary(hex) do
     validated = String.downcase(hex)
 
-    if valid_hex?(validated) do
-      {:ok, String.pad_leading(validated, 64, "0")}
-    else
-      {:error, :invalid_hex}
+    cond do
+      not valid_hex?(validated) -> {:error, :invalid_hex}
+      byte_size(validated) != 40 -> {:error, :invalid_address}
+      true -> {:ok, String.pad_leading(validated, 64, "0")}
     end
   end
+
+  defp pad_address(_other), do: {:error, :invalid_hex}
 
   defp pad_uint256(amount) do
     amount
@@ -212,15 +210,23 @@ defmodule Meth.ERC20 do
 
   defp decode_uint256(_other), do: {:error, :invalid_uint256}
 
-  defp parse_optional_hex(nil), do: {:ok, 0}
-
-  defp parse_optional_hex("0x" <> hex) do
+  # Confirmation-tracking fields are required: a log without them
+  # can't be placed on the chain — fail closed rather than fabricate
+  # block 0 (which would confirm instantly downstream).
+  defp parse_required_hex("0x" <> hex) when byte_size(hex) > 0 do
     {:ok, String.to_integer(hex, 16)}
   rescue
-    ArgumentError -> {:ok, 0}
+    ArgumentError -> :error
   end
 
-  defp parse_optional_hex(_other), do: {:ok, 0}
+  defp parse_required_hex(_other), do: :error
+
+  defp fetch_binary(map, key) do
+    case Map.get(map, key) do
+      value when is_binary(value) -> {:ok, value}
+      _other -> :error
+    end
+  end
 
   defp valid_hex?(""), do: true
   defp valid_hex?(str), do: Regex.match?(@hex_re, str)

@@ -84,6 +84,16 @@ defmodule Meth.ERC20Test do
     test "returns error for non-hex address" do
       assert {:error, :invalid_hex} = ERC20.encode_transfer("0xZZZZ", 100)
     end
+
+    test "returns error for a short (non-20-byte) address" do
+      # Pre-fix this zero-padded "0xabcd" into a burn address.
+      assert {:error, :invalid_address} = ERC20.encode_transfer("0xabcd", 100)
+    end
+
+    test "returns error for an over-long address" do
+      long = "0x" <> String.duplicate("ab", 21)
+      assert {:error, :invalid_address} = ERC20.encode_transfer(long, 100)
+    end
   end
 
   describe "parse_transfer_logs/1" do
@@ -114,6 +124,21 @@ defmodule Meth.ERC20Test do
 
     test "returns empty list for empty logs" do
       assert ERC20.parse_transfer_logs([]) == []
+    end
+
+    test "drops a log missing blockNumber or logIndex" do
+      from_addr = "0x" <> String.duplicate("0", 24) <> "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      to_addr = "0x" <> String.duplicate("0", 24) <> "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+      log = %{
+        "topics" => [@transfer_topic, from_addr, to_addr],
+        "data" => "0x64",
+        "transactionHash" => "0xtxhash123"
+      }
+
+      # A missing blockNumber used to parse as block 0 — which the
+      # poller would then confirm instantly, with zero confirmations.
+      assert ERC20.parse_transfer_logs([log]) == []
     end
 
     test "filters out non-transfer logs" do

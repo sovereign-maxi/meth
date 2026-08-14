@@ -12,6 +12,11 @@ defmodule Meth.TxBuilder do
   @secp256k1_n 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
   @secp256k1_half_n div(@secp256k1_n, 2)
 
+  # An address is exactly 20 bytes of hex, with or without the 0x
+  # prefix. Anything else would be silently zero-padded into a
+  # different (likely burn) address downstream.
+  @address_re ~r/\A(0x)?[0-9a-fA-F]{40}\z/
+
   @doc """
   Build an ERC-20 transfer transaction.
 
@@ -47,21 +52,24 @@ defmodule Meth.TxBuilder do
   Sign a transaction with a private key using secp256k1.
 
   Returns the hex-encoded signed transaction ready for broadcast.
-  The private key must be a 32-byte binary. The `tx` map must
-  include a `:from` field (the sender address) for recovery id
-  derivation, or the recovery id defaults to 0.
+  The private key must be a 32-byte binary. `chain_id` is the EIP-155
+  chain the signature binds to — it is a required parameter because
+  signing for the wrong chain must never happen silently. The `tx`
+  map must include a `:from` field (the sender address) for recovery
+  id derivation, or the recovery id defaults to 0.
   """
-  @spec sign_transaction(map(), binary()) :: {:ok, String.t()} | {:error, term()}
-  def sign_transaction(tx, private_key)
-      when is_binary(private_key) and byte_size(private_key) == 32 do
-    chain_id = Application.get_env(:meth, :chain_id, 1)
-
+  @spec sign_transaction(map(), binary(), pos_integer()) :: {:ok, String.t()} | {:error, term()}
+  def sign_transaction(tx, private_key, chain_id)
+      when is_binary(private_key) and byte_size(private_key) == 32 and is_integer(chain_id) and
+             chain_id > 0 do
     rlp_data = rlp_encode_for_signing(tx, chain_id)
-    tx_hash = :crypto.hash(:keccak_256, rlp_data)
+    tx_hash = Meth.Keccak.hash_256(rlp_data)
 
-    # Sign with :none digest — tx_hash is already keccak-256 hashed.
-    # :crypto.sign returns a binary on success or raises on failure.
-    der_sig = :crypto.sign(:ecdsa, :none, {:digest, tx_hash}, [private_key, :secp256k1])
+    # The {:digest, tx_hash} wrapper signs the keccak digest AS-IS —
+    # no second hash is applied (verified against OpenSSL verify).
+    # The declared :sha256 only sets the expected digest length;
+    # `:none` is rejected as a digest type by some OpenSSL 3 builds.
+    der_sig = :crypto.sign(:ecdsa, :sha256, {:digest, tx_hash}, [private_key, :secp256k1])
 
     case decode_der_signature(der_sig) do
       {:ok, r_bin, s_bin} ->
@@ -71,17 +79,34 @@ defmodule Meth.TxBuilder do
         {:error, :invalid_signature_encoding}
     end
   rescue
-    error ->
-      Logger.error("TxBuilder: signing failed: #{Exception.message(error)}")
+    _error ->
+      # Deliberately a static message — an exception payload can carry
+      # call details near key material on some runtimes.
+      Logger.error("TxBuilder: signing failed")
       {:error, :signing_failed}
   end
 
-  def sign_transaction(_tx, _private_key), do: {:error, :invalid_private_key}
+  def sign_transaction(_tx, private_key, _chain_id)
+      when not (is_binary(private_key) and byte_size(private_key) == 32),
+      do: {:error, :invalid_private_key}
+
+  def sign_transaction(_tx, _private_key, _chain_id), do: {:error, :invalid_chain_id}
 
   # --- Signing Internals ---
 
+  @doc """
+  Returns the keccak-256 digest that `sign_transaction/3` signs for
+  `tx` on `chain_id` — RLP-encoded per EIP-155. Exposed so callers
+  and tests can pin the exact bytes being signed independently of
+  the (random-nonce) signature.
+  """
+  @spec signing_hash(map(), pos_integer()) :: binary()
+  def signing_hash(tx, chain_id) when is_integer(chain_id) and chain_id > 0 do
+    Meth.Keccak.hash_256(rlp_encode_for_signing(tx, chain_id))
+  end
+
+  # EIP-2: enforce low-s to prevent signature malleability.
   defp build_signed_tx(tx, tx_hash, r_bin, s_bin, private_key, chain_id) do
-    # EIP-2: enforce low-s to prevent signature malleability.
     s_int = :binary.decode_unsigned(s_bin)
     {s_norm, s_flipped?} = normalize_s(s_int)
 
@@ -104,7 +129,7 @@ defmodule Meth.TxBuilder do
   # --- Input Validation ---
 
   defp validate_build_params(params) do
-    with :ok <- validate_address(params[:rpc_url], :rpc_url),
+    with :ok <- validate_rpc_url(params[:rpc_url]),
          :ok <- validate_address(params[:from], :from),
          :ok <- validate_address(params[:contract], :contract),
          :ok <- validate_address(params[:to], :to) do
@@ -112,7 +137,14 @@ defmodule Meth.TxBuilder do
     end
   end
 
-  defp validate_address(val, _field) when is_binary(val) and byte_size(val) > 0, do: :ok
+  # RPC endpoints are URLs, not addresses — presence only.
+  defp validate_rpc_url(val) when is_binary(val) and byte_size(val) > 0, do: :ok
+  defp validate_rpc_url(_val), do: {:error, {:missing_param, :rpc_url}}
+
+  defp validate_address(val, field) when is_binary(val) do
+    if Regex.match?(@address_re, val), do: :ok, else: {:error, {:invalid_param, field}}
+  end
+
   defp validate_address(_val, field), do: {:error, {:missing_param, field}}
 
   defp validate_amount(val) when is_integer(val) and val >= 0, do: :ok
